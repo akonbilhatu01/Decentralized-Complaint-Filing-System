@@ -6,6 +6,10 @@
 (define-constant ERR-UNAUTHORIZED (err u104))
 (define-constant ERR-ESCALATION-FAILED (err u105))
 
+(define-constant ERR-INVALID-RATING (err u106))
+(define-constant ERR-FEEDBACK-EXISTS (err u107))
+(define-constant ERR-PROVIDER-EXISTS (err u108))
+
 (define-data-var complaint-counter uint u0)
 (define-data-var dao-threshold uint u5)
 (define-data-var escalation-period uint u1008)
@@ -210,3 +214,80 @@
   (ok status)
 ) 
  
+
+(define-map service-providers
+  { category: (string-ascii 50), provider-id: (string-ascii 100) }
+  { 
+    name: (string-ascii 200),
+    reputation-score: uint,
+    total-feedback: uint,
+    registered-at: uint,
+    active: bool
+  }
+)
+
+(define-map complaint-feedback
+  { complaint-id: uint, submitter: principal }
+  {
+    rating: uint,
+    response-time: uint,
+    quality-notes: (string-ascii 300),
+    submitted-at: uint
+  }
+)
+
+(define-public (register-service-provider 
+  (category (string-ascii 50))
+  (provider-id (string-ascii 100))
+  (name (string-ascii 200))
+)
+  (let ((provider-key { category: category, provider-id: provider-id }))
+    (asserts! (is-none (map-get? service-providers provider-key)) ERR-PROVIDER-EXISTS)
+    (map-set service-providers provider-key
+      {
+        name: name,
+        reputation-score: u300,
+        total-feedback: u0,
+        registered-at: stacks-block-height,
+        active: true
+      }
+    )
+    (print { event: "provider-registered", category: category, provider-id: provider-id })
+    (ok true)
+  )
+)
+
+(define-public (submit-feedback
+  (complaint-id uint)
+  (rating uint)
+  (response-time uint)
+  (quality-notes (string-ascii 300))
+)
+  (let 
+    (
+      (complaint (unwrap! (map-get? complaints complaint-id) ERR-NOT-FOUND))
+      (feedback-key { complaint-id: complaint-id, submitter: tx-sender })
+    )
+    (asserts! (and (>= rating u1) (<= rating u5)) ERR-INVALID-RATING)
+    (asserts! (is-eq (get status complaint) "resolved") ERR-INVALID-STATUS)
+    (asserts! (is-none (map-get? complaint-feedback feedback-key)) ERR-FEEDBACK-EXISTS)
+    (map-set complaint-feedback feedback-key
+      {
+        rating: rating,
+        response-time: response-time,
+        quality-notes: quality-notes,
+        submitted-at: stacks-block-height
+      }
+    )
+    (print { event: "feedback-submitted", complaint-id: complaint-id, rating: rating })
+    (ok true)
+  )
+)
+
+(define-read-only (get-provider-reputation (category (string-ascii 50)) (provider-id (string-ascii 100)))
+  (map-get? service-providers { category: category, provider-id: provider-id })
+)
+
+(define-read-only (get-complaint-feedback (complaint-id uint) (submitter principal))
+  (map-get? complaint-feedback { complaint-id: complaint-id, submitter: submitter })
+)
