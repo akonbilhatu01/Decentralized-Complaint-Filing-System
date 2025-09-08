@@ -10,6 +10,14 @@
 (define-constant ERR-FEEDBACK-EXISTS (err u107))
 (define-constant ERR-PROVIDER-EXISTS (err u108))
 
+(define-constant ERR-AUTO-ESCALATION-DISABLED (err u109))
+(define-constant ERR-ALREADY-ESCALATED (err u110))
+
+(define-data-var auto-escalation-enabled bool true)
+(define-data-var critical-escalation-time uint u144)
+(define-data-var high-escalation-time uint u288)
+(define-data-var medium-escalation-time uint u576)
+
 (define-data-var complaint-counter uint u0)
 (define-data-var dao-threshold uint u5)
 (define-data-var escalation-period uint u1008)
@@ -290,4 +298,110 @@
 
 (define-read-only (get-complaint-feedback (complaint-id uint) (submitter principal))
   (map-get? complaint-feedback { complaint-id: complaint-id, submitter: submitter })
+)
+
+
+(define-map complaint-priority-escalation
+  uint
+  {
+    auto-escalated: bool,
+    escalation-reason: (string-ascii 50),
+    auto-escalated-at: uint
+  }
+)
+
+(define-public (trigger-auto-escalation (complaint-id uint))
+  (let 
+    (
+      (complaint (unwrap! (map-get? complaints complaint-id) ERR-NOT-FOUND))
+      (current-time stacks-block-height)
+      (filed-time (get filed-at complaint))
+      (severity (get severity complaint))
+      (status (get status complaint))
+      (time-elapsed (- current-time filed-time))
+    )
+    (asserts! (var-get auto-escalation-enabled) ERR-AUTO-ESCALATION-DISABLED)
+    (asserts! (is-eq status "filed") ERR-INVALID-STATUS)
+    (asserts! (is-none (map-get? complaint-priority-escalation complaint-id)) ERR-ALREADY-ESCALATED)
+    (if (is-eligible-for-auto-escalation severity time-elapsed)
+      (begin
+        (map-set complaints complaint-id 
+          (merge complaint { 
+            status: "auto-escalated",
+            escalated-at: (some current-time)
+          })
+        )
+        (map-set complaint-priority-escalation complaint-id
+          {
+            auto-escalated: true,
+            escalation-reason: (get-escalation-reason severity),
+            auto-escalated-at: current-time
+          }
+        )
+        (print { 
+          event: "auto-escalated", 
+          complaint-id: complaint-id, 
+          severity: severity,
+          time-elapsed: time-elapsed
+        })
+        (ok true)
+      )
+      (ok false)
+    )
+  )
+)
+
+(define-public (configure-auto-escalation 
+  (enabled bool)
+  (critical-time uint)
+  (high-time uint)
+  (medium-time uint)
+)
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+    (var-set auto-escalation-enabled enabled)
+    (var-set critical-escalation-time critical-time)
+    (var-set high-escalation-time high-time)
+    (var-set medium-escalation-time medium-time)
+    (ok true)
+  )
+)
+
+(define-private (is-eligible-for-auto-escalation (severity uint) (time-elapsed uint))
+  (if (is-eq severity u5) 
+    (>= time-elapsed (var-get critical-escalation-time))
+    (if (is-eq severity u4)
+      (>= time-elapsed (var-get high-escalation-time))
+      (if (is-eq severity u3)
+        (>= time-elapsed (var-get medium-escalation-time))
+        (>= time-elapsed (* (var-get medium-escalation-time) u2))
+      )
+    )
+  )
+)
+
+(define-private (get-escalation-reason (severity uint))
+  (if (is-eq severity u5) 
+    "critical-timeout"
+    (if (is-eq severity u4)
+      "high-priority-timeout"
+      (if (is-eq severity u3)
+        "medium-priority-timeout"
+        "low-priority-timeout"
+      )
+    )
+  )
+)
+
+(define-read-only (get-auto-escalation-config)
+  {
+    enabled: (var-get auto-escalation-enabled),
+    critical-time: (var-get critical-escalation-time),
+    high-time: (var-get high-escalation-time),
+    medium-time: (var-get medium-escalation-time)
+  }
+)
+
+(define-read-only (get-escalation-info (complaint-id uint))
+  (map-get? complaint-priority-escalation complaint-id)
 )
