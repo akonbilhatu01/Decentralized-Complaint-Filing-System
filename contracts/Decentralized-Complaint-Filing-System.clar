@@ -405,3 +405,94 @@
 (define-read-only (get-escalation-info (complaint-id uint))
   (map-get? complaint-priority-escalation complaint-id)
 )
+
+(define-map notification-subscriptions
+  { complaint-id: uint, subscriber: principal }
+  { subscribed-at: uint, active: bool }
+)
+
+(define-map notification-log
+  uint
+  {
+    complaint-id: uint,
+    old-status: (string-ascii 20),
+    new-status: (string-ascii 20),
+    changed-at: uint,
+    notification-id: uint
+  }
+)
+
+(define-data-var notification-counter uint u0)
+
+(define-public (subscribe-to-complaint (complaint-id uint))
+  (let 
+    (
+      (complaint (unwrap! (map-get? complaints complaint-id) ERR-NOT-FOUND))
+      (subscription-key { complaint-id: complaint-id, subscriber: tx-sender })
+    )
+    (map-set notification-subscriptions subscription-key
+      { subscribed-at: stacks-block-height, active: true }
+    )
+    (print { event: "subscribed", complaint-id: complaint-id, subscriber: tx-sender })
+    (ok true)
+  )
+)
+
+(define-public (unsubscribe-from-complaint (complaint-id uint))
+  (let ((subscription-key { complaint-id: complaint-id, subscriber: tx-sender }))
+    (map-set notification-subscriptions subscription-key
+      { subscribed-at: stacks-block-height, active: false }
+    )
+    (print { event: "unsubscribed", complaint-id: complaint-id, subscriber: tx-sender })
+    (ok true)
+  )
+)
+
+(define-public (notify-status-change 
+  (complaint-id uint) 
+  (old-status (string-ascii 20)) 
+  (new-status (string-ascii 20))
+)
+  (let 
+    (
+      (notification-id (+ (var-get notification-counter) u1))
+    )
+    (map-set notification-log notification-id
+      {
+        complaint-id: complaint-id,
+        old-status: old-status,
+        new-status: new-status,
+        changed-at: stacks-block-height,
+        notification-id: notification-id
+      }
+    )
+    (var-set notification-counter notification-id)
+    (print { 
+      event: "status-changed", 
+      complaint-id: complaint-id, 
+      old-status: old-status, 
+      new-status: new-status,
+      notification-id: notification-id
+    })
+    (ok notification-id)
+  )
+)
+
+(define-read-only (get-user-subscriptions (user principal))
+  (ok user)
+)
+
+(define-read-only (is-subscribed (complaint-id uint) (user principal))
+  (match (map-get? notification-subscriptions { complaint-id: complaint-id, subscriber: user })
+    subscription (get active subscription)
+    false
+  )
+)
+
+(define-read-only (get-notification (notification-id uint))
+  (map-get? notification-log notification-id)
+)
+
+(define-read-only (get-notification-count)
+  (var-get notification-counter)
+)
