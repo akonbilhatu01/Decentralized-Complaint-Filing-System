@@ -13,6 +13,9 @@
 (define-constant ERR-AUTO-ESCALATION-DISABLED (err u109))
 (define-constant ERR-ALREADY-ESCALATED (err u110))
 
+(define-constant ERR-INSUFFICIENT-REPUTATION (err u111))
+(define-constant ERR-REPUTATION-OVERFLOW (err u112))
+
 (define-data-var auto-escalation-enabled bool true)
 (define-data-var critical-escalation-time uint u144)
 (define-data-var high-escalation-time uint u288)
@@ -495,4 +498,91 @@
 
 (define-read-only (get-notification-count)
   (var-get notification-counter)
+)
+
+(define-map user-reputation
+  principal
+  {
+    total-points: uint,
+    complaints-filed: uint,
+    votes-cast: uint,
+    resolutions-completed: uint,
+    achievements-unlocked: uint,
+    reputation-level: uint
+  }
+)
+
+(define-map user-achievements
+  { user: principal, achievement-id: uint }
+  { unlocked-at: uint, achievement-name: (string-ascii 50) }
+)
+
+(define-public (earn-reputation-points (user principal) (points uint) (activity-type (string-ascii 30)))
+  (let 
+    (
+      (current-rep (default-to 
+        { total-points: u0, complaints-filed: u0, votes-cast: u0, resolutions-completed: u0, achievements-unlocked: u0, reputation-level: u0 }
+        (map-get? user-reputation user)
+      ))
+      (new-points (+ (get total-points current-rep) points))
+      (new-level (calculate-reputation-level new-points))
+    )
+    (map-set user-reputation user
+      (merge current-rep { 
+        total-points: new-points,
+        reputation-level: new-level
+      })
+    )
+    (print { event: "reputation-earned", user: user, points: points, activity: activity-type })
+    (ok new-points)
+  )
+)
+
+(define-public (unlock-achievement (achievement-id uint) (achievement-name (string-ascii 50)))
+  (let 
+    (
+      (current-rep (unwrap! (map-get? user-reputation tx-sender) ERR-NOT-FOUND))
+      (achievement-key { user: tx-sender, achievement-id: achievement-id })
+    )
+    (map-set user-achievements achievement-key
+      { unlocked-at: stacks-block-height, achievement-name: achievement-name }
+    )
+    (map-set user-reputation tx-sender
+      (merge current-rep { achievements-unlocked: (+ (get achievements-unlocked current-rep) u1) })
+    )
+    (print { event: "achievement-unlocked", user: tx-sender, achievement: achievement-name })
+    (ok true)
+  )
+)
+
+(define-private (calculate-reputation-level (points uint))
+  (if (>= points u1000) u5
+    (if (>= points u500) u4
+      (if (>= points u250) u3
+        (if (>= points u100) u2
+          (if (>= points u25) u1 u0)
+        )
+      )
+    )
+  )
+)
+
+(define-read-only (get-user-reputation (user principal))
+  (map-get? user-reputation user)
+)
+
+(define-read-only (get-user-achievement (user principal) (achievement-id uint))
+  (map-get? user-achievements { user: user, achievement-id: achievement-id })
+)
+
+(define-read-only (get-reputation-level-name (level uint))
+  (if (is-eq level u5) "Civic Champion"
+    (if (is-eq level u4) "Community Leader"
+      (if (is-eq level u3) "Active Citizen"
+        (if (is-eq level u2) "Engaged Member"
+          (if (is-eq level u1) "Newcomer" "Observer")
+        )
+      )
+    )
+  )
 )
